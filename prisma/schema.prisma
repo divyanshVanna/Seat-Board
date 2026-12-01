@@ -54,6 +54,15 @@ model User {
   weekUsedPct      Float?
   weekResetsAt     DateTime?
   usageReportedAt  DateTime?
+  /// Claude account email, only when it differs from `email` (admin links it). Activity and limits
+  /// reported from this Claude account land on this person.
+  claudeEmail         String?   @unique
+  /// The Claude account that Claude Code on THIS person's laptop was last signed in to (from ~/.claude.json).
+  claudeAccountEmail  String?
+  claudeAccountSeenAt DateTime?
+  /// Whose laptop sent the latest activity / limits for this person's Claude account.
+  lastReporterId      String?
+  lastReporter        User?     @relation("Reporter", fields: [lastReporterId], references: [id], onDelete: SetNull)
   createdAt    DateTime      @default(now())
 
   heldSeat      Seat?           @relation("SeatHolder")
@@ -61,6 +70,99 @@ model User {
   events        PresenceEvent[]
   requestsMade  SeatRequest[]   @relation("Requester")
   requestsOwned SeatRequest[]   @relation("Owner")
+  reportsFor    User[]          @relation("Reporter")
+  unknownAccounts UnknownClaudeAccount[]
+  usageSnapshots  UsageSnapshot[]
+  activityHours   ActivityHour[]
+  claudeSessions  ClaudeSession[] @relation("SessionOwner")
+  sessionsRun     ClaudeSession[] @relation("SessionReporter")
+  limitHits       LimitHit[]
+}
+
+// ── Analytics ─────────────────────────────────────────────────
+// All rows belong to the owner of the Claude ACCOUNT that produced them (like presence/limits).
+
+/// One reading of the 5-hour / weekly limit (from the status line or the background refresher). Kept 90 days.
+model UsageSnapshot {
+  id               String    @id @default(cuid())
+  userId           String
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  reporterId       String?
+  at               DateTime  @default(now())
+  fiveHourUsedPct  Float?
+  fiveHourResetsAt DateTime?
+  weekUsedPct      Float?
+  weekResetsAt     DateTime?
+  /// "statusline" | "refresh"
+  source           String
+
+  @@index([userId, at])
+  @@index([at])
+}
+
+/// Per person, per hour (UTC): every prompt and session start counted, plus tokens used in that hour. Kept forever.
+model ActivityHour {
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  hour            DateTime
+  prompts         Int      @default(0)
+  cliPrompts      Int      @default(0)
+  vscodePrompts   Int      @default(0)
+  sessions        Int      @default(0)
+  inputTokens     Float    @default(0)
+  outputTokens    Float    @default(0)
+  cacheReadTokens Float    @default(0)
+  cacheWriteTokens Float   @default(0)
+
+  @@id([userId, hour])
+  @@index([hour])
+}
+
+/// One Claude Code session (id = hash of Claude's session id; the id itself never leaves the laptop).
+model ClaudeSession {
+  id               String    @id
+  userId           String
+  user             User      @relation("SessionOwner", fields: [userId], references: [id], onDelete: Cascade)
+  reporterId       String?
+  reporter         User?     @relation("SessionReporter", fields: [reporterId], references: [id], onDelete: SetNull)
+  /// "cli" | "vscode" | "other"
+  source           String
+  startedAt        DateTime  @default(now())
+  lastAt           DateTime  @default(now())
+  endedAt          DateTime?
+  prompts          Int       @default(0)
+  inputTokens      Float     @default(0)
+  outputTokens     Float     @default(0)
+  cacheReadTokens  Float     @default(0)
+  cacheWriteTokens Float     @default(0)
+  /// { "<model>": { "in": n, "out": n, "cacheRead": n, "cacheWrite": n } }, cumulative for the session
+  models           Json?
+
+  @@index([userId, startedAt])
+  @@index([lastAt])
+}
+
+/// A 5-hour or weekly limit that ran out, once per window.
+model LimitHit {
+  id       String   @id @default(cuid())
+  userId   String
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// "five_hour" | "seven_day"
+  window   String
+  hitAt    DateTime @default(now())
+  resetsAt DateTime
+
+  @@unique([userId, window, resetsAt])
+  @@index([hitAt])
+}
+
+/// A Claude account that reported in but doesn't belong to anyone on Seat Board yet.
+/// Admins link it to a person (sets User.claudeEmail) or dismiss it.
+model UnknownClaudeAccount {
+  email      String   @id
+  reporterId String?
+  reporter   User?    @relation(fields: [reporterId], references: [id], onDelete: SetNull)
+  seenAt     DateTime @default(now())
 }
 
 model Seat {

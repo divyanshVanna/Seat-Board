@@ -2,11 +2,13 @@
 // Seat Board status line for Claude Code.
 //
 // Claude Code pipes a JSON blob to this script on every status line refresh. We:
-//   1. print a one-line status:  Opus 5.5 · 5h 77% left (2h 10m) · week 59% left
+//   1. print a one-line status:  Opus 5.5 · 5h 23% used (resets 2h 10m) · week 41% used
+//      ("used" like claude.ai Settings → Usage; colour turns yellow/red as it fills up)
 //   2. share ONLY rate_limits.five_hour / seven_day (used % + reset time) with Seat Board,
-//      at most once every 2 minutes unless the numbers changed.
+//      plus the EMAIL of the Claude account they belong to (read from ~/.claude.json, so the
+//      numbers land on that account owner's card), at most once every 2 minutes unless they changed.
 // Nothing else from the JSON (paths, session ids, prompts, costs) leaves this machine,
-// and no Claude credentials are read.
+// and no Claude credentials/tokens (~/.claude/.credentials.json) are read.
 //
 // Config: ~/.claude/seat-board.json  →  { "url": "https://seatboard.yourco.com", "key": "sb_..." }
 
@@ -25,6 +27,17 @@ const readJson = (path) => {
     return null;
   }
 };
+
+/** Email of the signed-in Claude account (account metadata only, never a token). */
+function claudeAccount() {
+  const dir = process.env.CLAUDE_CONFIG_DIR;
+  const files = dir ? [join(dir, ".claude.json"), join(homedir(), ".claude.json")] : [join(homedir(), ".claude.json")];
+  for (const f of files) {
+    const email = readJson(f)?.oauthAccount?.emailAddress;
+    if (typeof email === "string" && email.includes("@")) return email.toLowerCase();
+  }
+  return null;
+}
 
 async function readStdin() {
   let input = "";
@@ -49,16 +62,20 @@ const color = (left, text) => {
 const until = (epochSec) => {
   if (!epochSec) return "";
   const mins = Math.max(0, Math.round((epochSec * 1000 - Date.now()) / 60_000));
-  if (mins < 60) return ` (${mins}m)`;
-  if (mins < 1440) return ` (${Math.floor(mins / 60)}h ${mins % 60}m)`;
-  return ` (${Math.floor(mins / 1440)}d ${Math.floor((mins % 1440) / 60)}h)`;
+  if (mins < 60) return ` (resets ${mins}m)`;
+  if (mins < 1440) return ` (resets ${Math.floor(mins / 60)}h ${mins % 60}m)`;
+  return ` (resets ${Math.floor(mins / 1440)}d ${Math.floor((mins % 1440) / 60)}h)`;
 };
 
 async function send(usage) {
   const cfg = readJson(join(DIR, "seat-board.json"));
   if (!cfg?.url || !cfg?.key) return;
 
-  const sig = JSON.stringify([usage.fiveHour?.usedPct, usage.sevenDay?.usedPct].map((v) => (v == null ? null : Math.round(v))));
+  // A different account (after /login) always resends, so its numbers move to the right card at once.
+  const sig = JSON.stringify([
+    usage.account,
+    ...[usage.fiveHour?.usedPct, usage.sevenDay?.usedPct].map((v) => (v == null ? null : Math.round(v))),
+  ]);
   const cache = readJson(CACHE) ?? {};
   if (cache.sig === sig && Date.now() - (cache.sentAt ?? 0) < RESEND_MS) return;
 
@@ -68,7 +85,7 @@ async function send(usage) {
     const res = await fetch(new URL("/api/usage", cfg.url), {
       method: "POST",
       headers: { authorization: `Bearer ${cfg.key}`, "content-type": "application/json" },
-      body: JSON.stringify(usage),
+      body: JSON.stringify({ ...usage, source: "statusline" }),
       signal: ctrl.signal,
     });
     if (res.ok) writeFileSync(CACHE, JSON.stringify({ sig, sentAt: Date.now() }));
@@ -80,17 +97,17 @@ async function send(usage) {
 async function main() {
   const data = await readStdin();
   const rl = data.rate_limits ?? {};
-  const usage = { fiveHour: win(rl.five_hour), sevenDay: win(rl.seven_day) };
+  const usage = { fiveHour: win(rl.five_hour), sevenDay: win(rl.seven_day), account: claudeAccount() };
 
   const parts = [];
   if (data.model?.display_name) parts.push(data.model.display_name);
   if (usage.fiveHour) {
-    const left = Math.max(0, Math.round(100 - usage.fiveHour.usedPct));
-    parts.push(color(left, `5h ${left}% left`) + until(usage.fiveHour.resetsAt));
+    const used = Math.min(100, Math.max(0, Math.round(usage.fiveHour.usedPct)));
+    parts.push(color(100 - used, `5h ${used}% used`) + until(usage.fiveHour.resetsAt));
   }
   if (usage.sevenDay) {
-    const left = Math.max(0, Math.round(100 - usage.sevenDay.usedPct));
-    parts.push(color(left, `week ${left}% left`) + until(usage.sevenDay.resetsAt));
+    const used = Math.min(100, Math.max(0, Math.round(usage.sevenDay.usedPct)));
+    parts.push(color(100 - used, `week ${used}% used`) + until(usage.sevenDay.resetsAt));
   }
   if (!usage.fiveHour && !usage.sevenDay) parts.push("limits: waiting for first reply");
   console.log(parts.join(" · "));

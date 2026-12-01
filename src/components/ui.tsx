@@ -2,7 +2,7 @@ import { Armchair } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { RequestStatus } from "@prisma/client";
 import { cn } from "@/lib/cn";
-import { displayName } from "@/lib/format";
+import { displayName, timeAgo } from "@/lib/format";
 import type { Presence } from "@/lib/presence";
 import { formatReset, limitTone, type LimitWindow, type Usage } from "@/lib/usage";
 
@@ -271,11 +271,12 @@ export function LimitMeter({ label, w, now }: { label: string; w: LimitWindow | 
       <div className="flex items-baseline justify-between text-xs">
         <span className="font-medium text-zinc-500">{label}</span>
         <span className="font-semibold tabular-nums text-zinc-900">
-          {w.leftPct}%<span className="ml-0.5 font-normal text-zinc-400">left</span>
+          {w.usedPct}%<span className="ml-0.5 font-normal text-zinc-500">used</span>
+          <span className="ml-1 font-normal text-zinc-400">· {w.leftPct}% left</span>
         </span>
       </div>
       <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-zinc-100">
-        <div className={cn("h-full rounded-full transition-all", METER_BAR[tone])} style={{ width: `${w.leftPct}%` }} />
+        <div className={cn("h-full rounded-full transition-all", METER_BAR[tone])} style={{ width: `${w.usedPct}%` }} />
       </div>
       <div className="mt-1 text-[11px] text-zinc-400">{w.refreshed ? "Reset, full again" : formatReset(w.resetsAt, now)}</div>
     </div>
@@ -286,14 +287,18 @@ export function UsageMeters({ usage, now, className }: { usage: Usage; now: Date
   if (!usage.fiveHour && !usage.week) {
     return (
       <div className={cn("rounded-lg bg-zinc-50 px-3 py-2 text-xs text-zinc-400", className)}>
-        No limit data yet. Status line not connected.
+        No limit data yet. They arrive after the next reply in <span className="font-mono">claude</span>, or within ~10 minutes
+        of using the VS Code panel.
       </div>
     );
   }
   return (
-    <div className={cn("grid grid-cols-2 gap-4", className)}>
-      <LimitMeter label="5-hour" w={usage.fiveHour} now={now} />
-      <LimitMeter label="Weekly" w={usage.week} now={now} />
+    <div className={className}>
+      <div className="grid grid-cols-2 gap-4">
+        <LimitMeter label="5-hour" w={usage.fiveHour} now={now} />
+        <LimitMeter label="Weekly" w={usage.week} now={now} />
+      </div>
+      <div className="mt-1.5 text-[11px] text-zinc-400">Updated {timeAgo(usage.reportedAt, now)}</div>
     </div>
   );
 }
@@ -304,17 +309,45 @@ export function UsageInline({ usage }: { usage: Usage }) {
   const part = (label: string, w: LimitWindow | null) =>
     w ? (
       <span className={cn("tabular-nums", { green: "text-emerald-700", amber: "text-amber-700", rose: "text-rose-700" }[limitTone(w.leftPct)])}>
-        {label} {w.leftPct}%
+        {label} {w.usedPct}%
       </span>
     ) : (
       <span className="text-zinc-300">{label} –</span>
     );
   return (
-    <span className="inline-flex items-center gap-1.5 text-xs font-medium">
+    <span
+      className={cn("inline-flex items-center gap-1.5 text-xs font-medium", usage.stale && "opacity-55")}
+      title={usage.stale ? "Out of date: probably used more since the last report" : undefined}
+    >
       {part("5h", usage.fiveHour)}
       <span className="text-zinc-300">·</span>
       {part("wk", usage.week)}
+      <span className="font-normal text-zinc-400">used</span>
+      {usage.stale ? <span className="font-normal text-amber-700">(old)</span> : null}
     </span>
+  );
+}
+
+/** A one-line notice under a seat card / status card about which Claude account is in use. */
+export function AccountNote({
+  tone,
+  children,
+  className,
+}: {
+  tone: "amber" | "blue";
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <div
+      className={cn(
+        "rounded-lg px-3 py-2 text-xs ring-1 ring-inset",
+        tone === "amber" ? "bg-amber-50 text-amber-800 ring-amber-200" : "bg-sky-50 text-sky-800 ring-sky-200",
+        className,
+      )}
+    >
+      {children}
+    </div>
   );
 }
 

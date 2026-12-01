@@ -1,0 +1,14 @@
+node_modules
+.next
+out
+.git
+.env
+.env.*
+!.env.example
+.clerk
+*.tsbuildinfo
+npm-debug.log*
+Dockerfile
+.dockerignore
+.gcloudignore
+docker-compose.yml

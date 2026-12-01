@@ -2,8 +2,10 @@ import { Activity, Armchair, ArrowRightLeft, Clock, Gauge, Moon, Plug, Sparkles,
 import Link from "next/link";
 import { toggleLimitReached } from "./actions";
 import { ActionForm, SubmitButton } from "@/components/action-form";
+import { AutoRefresh } from "@/components/auto-refresh";
 import { RequestDialog } from "@/components/request-dialog";
 import {
+  AccountNote,
   Avatar,
   Badge,
   Card,
@@ -15,6 +17,7 @@ import {
   StatTile,
   UsageMeters,
 } from "@/components/ui";
+import { findAccountOwner, onOtherAccount } from "@/lib/claude-account";
 import { limitExhausted, usageOf } from "@/lib/usage";
 import { buttonClass, cn } from "@/lib/cn";
 import { prisma } from "@/lib/db";
@@ -23,12 +26,14 @@ import { idleScore, limitReported, presenceOf, type Presence } from "@/lib/prese
 import { escalateStale, OPEN_STATUSES } from "@/lib/requests";
 import { requireUser } from "@/lib/session";
 
+const latest = (a: Date | null, b: Date | null) => (a && b ? (a > b ? a : b) : (a ?? b));
+
 export default async function BoardPage() {
   const me = await requireUser();
   await escalateStale();
 
   const [seatsRaw, openRequests, seatless] = await Promise.all([
-    prisma.seat.findMany({ include: { holder: true, homeOwner: true } }),
+    prisma.seat.findMany({ include: { holder: { include: { lastReporter: true } }, homeOwner: true } }),
     prisma.seatRequest.findMany({
       where: { status: { in: OPEN_STATUSES } },
       include: { requester: true },
@@ -48,8 +53,9 @@ export default async function BoardPage() {
     });
 
   // Team capacity: average weekly limit left across seat holders that report usage
-  const weekly = seats.map((s) => s.usage?.week?.leftPct).filter((v): v is number => v !== undefined);
-  const avgWeekLeft = weekly.length ? Math.round(weekly.reduce((a, b) => a + b, 0) / weekly.length) : null;
+  const weekly = seats.map((s) => s.usage?.week?.usedPct).filter((v): v is number => v !== undefined);
+  const staleSeats = seats.filter((s) => s.usage?.stale && s.usage.week).length;
+  const avgWeekUsed = weekly.length ? Math.round(weekly.reduce((a, b) => a + b, 0) / weekly.length) : null;
 
   const requestBySeat = new Map(openRequests.map((r) => [r.seatId, r]));
   const myOpen = openRequests.find((r) => r.requesterId === me.id);
@@ -67,9 +73,13 @@ export default async function BoardPage() {
   const mePresence = presenceOf(me, now);
   const myLimit = limitReported(me, now);
   const myUsage = usageOf(me, now);
+  // Claude Code on my laptop is signed in to another account: say whose card its numbers go to
+  const myOtherAccount = onOtherAccount(me) ? me.claudeAccountEmail! : null;
+  const myOtherOwner = myOtherAccount ? await findAccountOwner(myOtherAccount) : null;
 
   return (
     <div className="animate-fade-up">
+      <AutoRefresh seconds={30} />
       <PageHeader
         title="Seat Board"
         description="Who's on Claude right now, which seats are sitting idle, and who's waiting for one."
@@ -77,9 +87,9 @@ export default async function BoardPage() {
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <StatTile
-          label="Team weekly limit left"
-          value={avgWeekLeft === null ? "–" : `${avgWeekLeft}%`}
-          hint={`Average of ${weekly.length} of ${seats.length} seats reporting`}
+          label="Team weekly limit used"
+          value={avgWeekUsed === null ? "–" : `${avgWeekUsed}%`}
+          hint={`Average of ${weekly.length} of ${seats.length} seats reporting${staleSeats ? ` · ${staleSeats} out of date` : ""}`}
           icon={Gauge}
           tone="violet"
         />
@@ -125,6 +135,14 @@ export default async function BoardPage() {
                 </p>
               </>
             )}
+            {myOtherAccount ? (
+              <AccountNote tone="amber" className="mt-3 max-w-xl">
+                Claude Code on your laptop is signed in as <b>{myOtherAccount}</b>, not your own account.{" "}
+                {myOtherOwner
+                  ? `Its activity and limits show on ${firstName(myOtherOwner)}'s card, not yours.`
+                  : "That account isn't on Seat Board, so its limits aren't shown. Ask an admin to link it."}
+              </AccountNote>
+            ) : null}
           </div>
           <div className="flex shrink-0 gap-2">
             {me.heldSeat && !me.hookKeyHash ? (
@@ -188,7 +206,13 @@ export default async function BoardPage() {
                   )}
                   <div className="min-w-0">
                     <div className="truncate font-medium text-zinc-900">
-                      {seat.holder ? displayName(seat.holder) : "Free seat"}
+                      {seat.holder ? (
+                        <Link href={`/people/${seat.holder.id}`} className="hover:underline">
+                          {displayName(seat.holder)}
+                        </Link>
+                      ) : (
+                        "Free seat"
+                      )}
                       {mine ? <span className="ml-1.5 text-xs font-normal text-brand-600">(you)</span> : null}
                     </div>
                     <div className="truncate text-[13px] text-zinc-500">{seat.holder?.email ?? "Ask an admin to assign it"}</div>
@@ -212,6 +236,18 @@ export default async function BoardPage() {
                 </div>
 
                 {seat.usage ? <UsageMeters usage={seat.usage} now={now} className="mt-4" /> : null}
+
+                {seat.holder && onOtherAccount(seat.holder) ? (
+                  <AccountNote tone="amber" className="mt-3">
+                    {firstName(seat.holder)}'s laptop is signed in to Claude as <b>{seat.holder.claudeAccountEmail}</b>
+                  </AccountNote>
+                ) : null}
+                {seat.holder?.lastReporter && seat.holder.lastReporterId !== seat.holder.id ? (
+                  <AccountNote tone="blue" className="mt-3">
+                    This account was last used from {firstName(seat.holder.lastReporter)}'s laptop ·{" "}
+                    {timeAgo(latest(seat.holder.lastPingAt, seat.holder.usageReportedAt), now)}
+                  </AccountNote>
+                ) : null}
 
                 <div className="mt-5 flex flex-1 items-end">
                   {mine ? (
@@ -249,11 +285,18 @@ export default async function BoardPage() {
               <Avatar user={u} size="sm" />
               <div className="min-w-0 flex-1">
                 <div className="truncate text-sm font-medium text-zinc-900">
-                  {displayName(u)}
+                  <Link href={`/people/${u.id}`} className="hover:underline">
+                    {displayName(u)}
+                  </Link>
                   {u.id === me.id ? <span className="ml-1.5 text-xs font-normal text-brand-600">(you)</span> : null}
                 </div>
                 <div className="truncate text-xs text-zinc-500">{u.email}</div>
               </div>
+              {onOtherAccount(u) ? (
+                <Badge tone="amber">
+                  On Claude as <span className="font-mono">{u.claudeAccountEmail}</span>
+                </Badge>
+              ) : null}
               {waitingIds.has(u.id) ? (
                 <Badge tone="violet" dot pulse>
                   Waiting for a seat

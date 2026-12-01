@@ -20,6 +20,7 @@ export async function Nav() {
   const links = [
     { href: "/", label: "Board" },
     { href: "/requests", label: "Requests", badge: incoming },
+    { href: "/analytics", label: "Analytics" },
     { href: "/setup", label: "Setup" },
     ...(isAdmin ? [{ href: "/admin", label: "Admin", badge: adminTasks }] : []),
   ];

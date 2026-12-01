@@ -9,7 +9,8 @@ export function NavLinks({ links }: { links: { href: string; label: string; badg
   return (
     <nav className="flex items-center gap-1">
       {links.map((l) => {
-        const active = l.href === "/" ? path === "/" : path.startsWith(l.href);
+        const active =
+          l.href === "/" ? path === "/" : path.startsWith(l.href) || (l.href === "/analytics" && path.startsWith("/people"));
         return (
           <Link
             key={l.href}

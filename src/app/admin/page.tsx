@@ -5,6 +5,7 @@ import {
   Check,
   ClipboardList,
   ExternalLink,
+  KeyRound,
   Plus,
   ShieldCheck,
   Trash2,
@@ -18,11 +19,15 @@ import {
   adminCloseRequest,
   adminCreateSeat,
   adminDeleteSeat,
+  adminDismissClaudeAccount,
+  adminLinkClaudeAccount,
   adminReassignDone,
   adminReturnDone,
   adminSetRole,
 } from "@/app/actions";
+import Link from "next/link";
 import { ActionForm, SubmitButton } from "@/components/action-form";
+import { AutoRefresh } from "@/components/auto-refresh";
 import {
   Avatar,
   Badge,
@@ -35,6 +40,7 @@ import {
   StatTile,
   UsageInline,
 } from "@/components/ui";
+import { expectedClaudeEmail, onOtherAccount } from "@/lib/claude-account";
 import { usageOf } from "@/lib/usage";
 import { buttonClass } from "@/lib/cn";
 import { config } from "@/lib/config";
@@ -59,7 +65,7 @@ export default async function AdminPage() {
   const me = await requireAdmin();
   await escalateStale();
 
-  const [tasks, seatsRaw, users, report] = await Promise.all([
+  const [tasks, seatsRaw, users, report, unknownAccounts] = await Promise.all([
     prisma.seatRequest.findMany({
       where: { status: { in: ADMIN_TASK_STATUSES } },
       include: { requester: true, owner: true, seat: true },
@@ -68,15 +74,19 @@ export default async function AdminPage() {
     prisma.seat.findMany({ include: { holder: true, homeOwner: true } }),
     prisma.user.findMany({ include: { heldSeat: true, homeSeat: true } }),
     utilization(14),
+    prisma.unknownClaudeAccount.findMany({ include: { reporter: true }, orderBy: { seenAt: "desc" } }),
   ]);
 
   const seats = seatsRaw.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
   const people = users.sort((a, b) => displayName(a).localeCompare(displayName(b)));
   const now = new Date();
+  const onOther = people.filter((u) => onOtherAccount(u));
+  const ownerOf = (email: string) => people.find((u) => expectedClaudeEmail(u) === email) ?? null;
   const underused = [...report.rows.values()].filter((r) => r.recommendation === "underused").length;
 
   return (
     <div className="animate-fade-up">
+      <AutoRefresh seconds={30} />
       <PageHeader
         title="Admin"
         description={
@@ -219,6 +229,69 @@ export default async function AdminPage() {
         </ActionForm>
       </Card>
 
+      {/* ── Claude accounts ────────────────────────────────── */}
+      <SectionTitle
+        title="Claude accounts"
+        count={onOther.length + unknownAccounts.length}
+        description="Which Claude account each laptop is signed in to. Activity and limits always go to the account owner's card."
+      />
+      {onOther.length + unknownAccounts.length === 0 ? (
+        <EmptyState icon={KeyRound} title="Every laptop is on its own account" description="If someone signs in to Claude Code with another account, it shows up here." />
+      ) : (
+        <Card className="divide-y divide-zinc-100">
+          {onOther.map((u) => {
+            const owner = ownerOf(u.claudeAccountEmail!);
+            return (
+              <div key={u.id} className="flex flex-col gap-2 px-5 py-4 md:flex-row md:items-center">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5 text-sm">
+                  <Avatar user={u} size="sm" />
+                  <span className="truncate text-zinc-800">
+                    <b className="font-medium text-zinc-900">{displayName(u)}</b>'s laptop is signed in as{" "}
+                    <span className="font-mono text-[13px]">{u.claudeAccountEmail}</span>
+                    {owner ? <> ({firstName(owner)}'s account)</> : null}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 text-xs text-zinc-500">
+                  {owner ? <Badge tone="amber">Not their account</Badge> : <Badge tone="rose">Not on Seat Board</Badge>}
+                  seen {timeAgo(u.claudeAccountSeenAt, now)}
+                </div>
+              </div>
+            );
+          })}
+          {unknownAccounts.map((a) => (
+            <div key={a.email} className="flex flex-col gap-3 px-5 py-4 lg:flex-row lg:items-center">
+              <div className="min-w-0 flex-1 text-sm">
+                <div className="truncate font-mono text-[13px] text-zinc-900">{a.email}</div>
+                <div className="mt-0.5 text-xs text-zinc-500">
+                  Unknown account{a.reporter ? <> · reported from {firstName(a.reporter)}'s laptop</> : null} · {timeAgo(a.seenAt, now)}. Its limits
+                  aren't shown until you link it.
+                </div>
+              </div>
+              <ActionForm action={adminLinkClaudeAccount} className="flex gap-2">
+                <input type="hidden" name="email" value={a.email} />
+                <select name="userId" defaultValue="" required className={input + " w-52"}>
+                  <option value="" disabled>
+                    Belongs to…
+                  </option>
+                  {people.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {displayName(u)}
+                    </option>
+                  ))}
+                </select>
+                <SubmitButton variant="secondary">Link</SubmitButton>
+              </ActionForm>
+              <ActionForm action={adminDismissClaudeAccount}>
+                <input type="hidden" name="email" value={a.email} />
+                <SubmitButton variant="ghost" size="md" icon={<X className="size-4" />}>
+                  <span className="sr-only">Dismiss</span>
+                </SubmitButton>
+              </ActionForm>
+            </div>
+          ))}
+        </Card>
+      )}
+
       {/* ── Utilization ────────────────────────────────────── */}
       <SectionTitle
         title={`Usage over the last ${report.days} days`}
@@ -248,9 +321,12 @@ export default async function AdminPage() {
                     <div className="flex items-center gap-2.5">
                       <Avatar user={u} size="sm" />
                       <div className="min-w-0">
-                        <div className="truncate font-medium text-zinc-900">{displayName(u)}</div>
+                        <Link href={`/people/${u.id}`} className="block truncate font-medium text-zinc-900 hover:underline">
+                          {displayName(u)}
+                        </Link>
                         <div className="truncate text-xs text-zinc-500">
                           {u.hookKeyHash ? `last ping ${timeAgo(u.lastPingAt, now)}` : "hook not connected"}
+                          {u.claudeEmail ? <> · Claude: <span className="font-mono">{u.claudeEmail}</span></> : null}
                         </div>
                       </div>
                     </div>

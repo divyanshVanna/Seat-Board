@@ -1,0 +1,12 @@
+# Files NOT uploaded to Cloud Build (secrets and build artefacts stay local)
+.gcloudignore
+.git
+node_modules/
+.next/
+out/
+.env
+.env.*
+!.env.example
+.clerk/
+*.tsbuildinfo
+npm-debug.log*

@@ -173,6 +173,38 @@ export async function adminSetRole(_: ActionResult, f: FormData) {
   });
 }
 
+/** Link a Claude account email that reported in to a person (when it differs from their Seat Board email). */
+export async function adminLinkClaudeAccount(_: ActionResult, f: FormData) {
+  return run(async () => {
+    await actionUser({ admin: true });
+    const email = str(f, "email").toLowerCase();
+    const userId = str(f, "userId");
+    if (!email || !userId) throw new RequestError("Pick the person this Claude account belongs to.");
+
+    const clash = await prisma.user.findFirst({
+      where: { id: { not: userId }, OR: [{ claudeEmail: email }, { email, claudeEmail: null }] },
+    });
+    if (clash) throw new RequestError(`${email} already belongs to ${clash.name ?? clash.email}.`);
+
+    const user = await prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new RequestError("That person no longer exists.");
+    await prisma.$transaction([
+      // Their own email stays the default when it's the same address
+      prisma.user.update({ where: { id: userId }, data: { claudeEmail: email === user.email ? null : email } }),
+      prisma.unknownClaudeAccount.deleteMany({ where: { email } }),
+    ]);
+    return `${email} linked to ${user.name ?? user.email}. New activity and limits from it go to their card.`;
+  });
+}
+
+export async function adminDismissClaudeAccount(_: ActionResult, f: FormData) {
+  return run(async () => {
+    await actionUser({ admin: true });
+    await prisma.unknownClaudeAccount.deleteMany({ where: { email: str(f, "email").toLowerCase() } });
+    return "Removed from the list. It shows up again if that account reports in.";
+  });
+}
+
 export async function adminCloseRequest(_: ActionResult, f: FormData) {
   return run(async () => {
     const me = await actionUser({ admin: true });

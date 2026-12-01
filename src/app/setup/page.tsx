@@ -1,28 +1,11 @@
-import { CircleCheck, EyeOff, LogIn, ShieldCheck, Terminal } from "lucide-react";
-import { CodeBlock } from "@/components/code-block";
+import { CircleCheck, CircleDashed, EyeOff, Gauge, LogIn, ShieldCheck, Terminal, TriangleAlert } from "lucide-react";
+import { AutoRefresh } from "@/components/auto-refresh";
 import { HookKeySetup } from "@/components/hook-key-setup";
-import { Badge, Card, PageHeader } from "@/components/ui";
+import { Card, PageHeader } from "@/components/ui";
+import { onOtherAccount } from "@/lib/claude-account";
 import { config } from "@/lib/config";
 import { timeAgo } from "@/lib/format";
 import { requireUser } from "@/lib/session";
-
-const HOOKS = `{
-  "statusLine": {
-    "type": "command",
-    "command": "node \\"$HOME/.claude/seat-status.mjs\\""
-  },
-  "hooks": {
-    "SessionStart": [
-      { "hooks": [{ "type": "command", "command": "node \\"$HOME/.claude/seat-ping.mjs\\" start" }] }
-    ],
-    "UserPromptSubmit": [
-      { "hooks": [{ "type": "command", "command": "node \\"$HOME/.claude/seat-ping.mjs\\" prompt" }] }
-    ],
-    "SessionEnd": [
-      { "hooks": [{ "type": "command", "command": "node \\"$HOME/.claude/seat-ping.mjs\\" end" }] }
-    ]
-  }
-}`;
 
 function Step({ n, title, children, done }: { n: number; title: string; children: React.ReactNode; done?: boolean }) {
   return (
@@ -41,46 +24,83 @@ function Step({ n, title, children, done }: { n: number; title: string; children
   );
 }
 
+function Check({ ok, warn, label, detail }: { ok: boolean; warn?: boolean; label: string; detail: React.ReactNode }) {
+  const Icon = warn ? TriangleAlert : ok ? CircleCheck : CircleDashed;
+  return (
+    <li className="flex gap-3 py-2.5">
+      <Icon className={"mt-0.5 size-4 shrink-0 " + (warn ? "text-amber-600" : ok ? "text-emerald-600" : "text-zinc-300")} />
+      <div className="min-w-0">
+        <div className="text-sm font-medium text-zinc-900">{label}</div>
+        <div className="text-[13px] text-zinc-500">{detail}</div>
+      </div>
+    </li>
+  );
+}
+
 export default async function SetupPage() {
   const me = await requireUser();
+  const now = new Date();
+  const connected = Boolean(me.lastPingAt);
+  const other = onOtherAccount(me);
 
   return (
     <div className="animate-fade-up">
+      <AutoRefresh seconds={10} />
       <PageHeader
         title="Connect your laptop"
-        description="A 2-minute setup so the board can show when you're using Claude Code. You keep using your own Claude account exactly as before."
+        description="Copy one prompt into Claude Code and it sets everything up and tests it for you. You keep using your own Claude account exactly as before."
       />
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
         <Card className="min-w-0 space-y-10 p-6 sm:p-8">
-          <Step n={1} title="Generate your key and install the hook script" done={Boolean(me.hookKeyHash)}>
+          <Step n={1} title="Connect Claude Code" done={Boolean(me.hookKeyHash) && connected}>
             <HookKeySetup appUrl={config.appUrl} existingHint={me.hookKeyHint} />
           </Step>
 
-          <Step n={2} title="Add the status line and hooks to Claude Code">
-            <p className="mb-3 text-sm text-zinc-600">
-              Merge this into <code className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[12.5px]">~/.claude/settings.json</code>{" "}
-              (keep any settings you already have).
-            </p>
-            <CodeBlock code={HOOKS} label="~/.claude/settings.json" />
-            <p className="mt-3 text-[13px] text-zinc-500">
-              The status line shows your own 5-hour and weekly limits at the bottom of Claude Code (e.g.{" "}
-              <code className="font-mono">5h 77% left (2h 10m) · week 59% left</code>) and shares just those numbers with the board.
-              It replaces any status line you already had.
-            </p>
-            <p className="mt-2 text-[13px] text-zinc-500">
-              Windows tip: if pings don&apos;t show up, replace <code className="font-mono">$HOME</code> with your full path, e.g.{" "}
-              <code className="font-mono">C:/Users/you/.claude/seat-ping.mjs</code>.
-            </p>
-          </Step>
-
-          <Step n={3} title="Test it" done={Boolean(me.lastPingAt)}>
-            <CodeBlock code={`node "$HOME/.claude/seat-ping.mjs" start`} />
-            <p className="mt-3 text-sm text-zinc-600">
-              Last ping received:{" "}
-              {me.lastPingAt ? <Badge tone="green" dot>{timeAgo(me.lastPingAt)}</Badge> : <Badge tone="zinc">not yet</Badge>}
-              <span className="text-zinc-400"> · refresh this page after running the command</span>
-            </p>
+          <Step n={2} title="Check it's working" done={connected && !other}>
+            <ul className="divide-y divide-zinc-100 rounded-xl px-4 ring-1 ring-inset ring-zinc-200/70">
+              <Check
+                ok={connected}
+                label={connected ? "Connected" : "Waiting for the first ping"}
+                detail={
+                  connected
+                    ? `Last activity ${timeAgo(me.lastPingAt, now)}. This page updates by itself.`
+                    : "Run the prompt (or the commands), then send any message in Claude Code."
+                }
+              />
+              <Check
+                ok={Boolean(me.claudeAccountEmail) && !other}
+                warn={other}
+                label="Claude account"
+                detail={
+                  me.claudeAccountEmail ? (
+                    other ? (
+                      <>
+                        Claude Code is signed in as <b>{me.claudeAccountEmail}</b>, not your own account. Its activity and limits go to that
+                        account&apos;s owner. Use <code className="font-mono">/login</code> to switch back.
+                      </>
+                    ) : (
+                      <>Signed in as {me.claudeAccountEmail}</>
+                    )
+                  ) : (
+                    "Shows up after the first ping from the latest scripts."
+                  )
+                }
+              />
+              <Check
+                ok={Boolean(me.usageReportedAt)}
+                label="5-hour and weekly limits"
+                detail={
+                  me.usageReportedAt ? (
+                    `Last reported ${timeAgo(me.usageReportedAt, now)}.`
+                  ) : (
+                    <>
+                      Send a message in Claude Code; they arrive within ~10 minutes (right away in a terminal).
+                    </>
+                  )
+                }
+              />
+            </ul>
           </Step>
         </Card>
 
@@ -90,9 +110,11 @@ export default async function SetupPage() {
               <ShieldCheck className="size-4 text-emerald-600" /> What gets sent
             </div>
             <ul className="mt-3 space-y-2 text-[13px] text-zinc-600">
-              <li className="flex gap-2"><Terminal className="mt-0.5 size-3.5 shrink-0 text-zinc-400" /> The event: session started, prompt sent, or session ended</li>
+              <li className="flex gap-2"><Terminal className="mt-0.5 size-3.5 shrink-0 text-zinc-400" /> The event (session started, prompt sent, reply finished, session ended) and whether it&apos;s the terminal or VS Code</li>
+              <li className="flex gap-2"><Terminal className="mt-0.5 size-3.5 shrink-0 text-zinc-400" /> Token counts and model names per session, counted on your laptop (numbers only), plus a scrambled session id</li>
               <li className="flex gap-2"><Terminal className="mt-0.5 size-3.5 shrink-0 text-zinc-400" /> Your 5-hour and weekly limit: % used and when it resets</li>
-              <li className="flex gap-2"><Terminal className="mt-0.5 size-3.5 shrink-0 text-zinc-400" /> Your Seat Board key, so it knows it&apos;s you</li>
+              <li className="flex gap-2"><Terminal className="mt-0.5 size-3.5 shrink-0 text-zinc-400" /> The email of the Claude account Claude Code is signed in to, so activity and limits land on that account owner&apos;s card</li>
+              <li className="flex gap-2"><Terminal className="mt-0.5 size-3.5 shrink-0 text-zinc-400" /> Your Seat Board key, so it knows which laptop sent it</li>
             </ul>
           </Card>
           <Card className="p-5">
@@ -101,8 +123,18 @@ export default async function SetupPage() {
             </div>
             <ul className="mt-3 space-y-1.5 text-[13px] text-zinc-600">
               <li>• Your Claude login or tokens</li>
-              <li>• Prompts, code, or file contents</li>
+              <li>• Prompts, replies, code, or file contents (the transcript is only read for token numbers)</li>
               <li>• Project names or paths</li>
+            </ul>
+          </Card>
+          <Card className="p-5">
+            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900">
+              <Gauge className="size-4 text-brand-600" /> Where limits come from
+            </div>
+            <ul className="mt-3 space-y-1.5 text-[13px] text-zinc-600">
+              <li>• In a terminal, <code className="font-mono">claude</code> reports them after every reply.</li>
+              <li>• In the VS Code panel (or when a terminal sits idle), a tiny background Haiku request refreshes them about every 10 minutes while you work. Turn it off with <code className="font-mono">&quot;autoRefreshMinutes&quot;: 0</code> in <code className="font-mono">~/.claude/seat-board.json</code>.</li>
+              <li>• Keep Claude Code current: <code className="font-mono">claude update</code>.</li>
             </ul>
           </Card>
           <Card className="p-5">
