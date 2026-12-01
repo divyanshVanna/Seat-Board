@@ -1,0 +1,114 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  MEMBER
+  ADMIN
+}
+
+enum PresenceKind {
+  SESSION_START
+  PROMPT
+  SESSION_END
+}
+
+/// Lifecycle of a borrow request:
+/// PENDING_OWNER ─release→ OWNER_RELEASED ─admin done→ REASSIGNED ─return→ RETURN_PENDING ─admin done→ RETURNED
+///      │ no answer in N min → ESCALATED ─admin done→ REASSIGNED
+///      └ decline → OWNER_DECLINED          (any pre-reassign state) → CANCELLED
+enum RequestStatus {
+  PENDING_OWNER
+  OWNER_RELEASED
+  OWNER_DECLINED
+  ESCALATED
+  REASSIGNED
+  RETURN_PENDING
+  RETURNED
+  CANCELLED
+}
+
+model User {
+  id           String        @id @default(cuid())
+  email        String        @unique
+  /// Clerk user id, linked by verified email on first sign-in
+  clerkId      String?       @unique
+  name         String?
+  image        String?
+  role         Role          @default(MEMBER)
+  /// SHA-256 of the personal Seat Board hook key. Never a Claude credential.
+  hookKeyHash  String?       @unique
+  hookKeyHint  String?
+  slackUserId  String?       @unique
+  lastPingAt   DateTime?
+  lastPingKind PresenceKind?
+  limitHitAt   DateTime?
+  /// Plan usage from Claude Code's status line (rate_limits). Only percentages + reset times.
+  fiveHourUsedPct  Float?
+  fiveHourResetsAt DateTime?
+  weekUsedPct      Float?
+  weekResetsAt     DateTime?
+  usageReportedAt  DateTime?
+  createdAt    DateTime      @default(now())
+
+  heldSeat      Seat?           @relation("SeatHolder")
+  homeSeat      Seat?           @relation("SeatHome")
+  events        PresenceEvent[]
+  requestsMade  SeatRequest[]   @relation("Requester")
+  requestsOwned SeatRequest[]   @relation("Owner")
+}
+
+model Seat {
+  id          String        @id @default(cuid())
+  label       String        @unique
+  /// Who is on this seat right now
+  holderId    String?       @unique
+  holder      User?         @relation("SeatHolder", fields: [holderId], references: [id], onDelete: SetNull)
+  /// Permanent owner; the seat goes back to them after a loan
+  homeOwnerId String?       @unique
+  homeOwner   User?         @relation("SeatHome", fields: [homeOwnerId], references: [id], onDelete: SetNull)
+  createdAt   DateTime      @default(now())
+  requests    SeatRequest[]
+}
+
+model PresenceEvent {
+  id        String       @id @default(cuid())
+  userId    String
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind      PresenceKind
+  createdAt DateTime     @default(now())
+
+  @@index([userId, createdAt])
+  @@index([createdAt])
+}
+
+model SeatRequest {
+  id                String        @id @default(cuid())
+  seatId            String
+  seat              Seat          @relation(fields: [seatId], references: [id], onDelete: Cascade)
+  requesterId       String
+  requester         User          @relation("Requester", fields: [requesterId], references: [id], onDelete: Cascade)
+  /// Seat holder at the time of the request (null if the seat was unassigned)
+  ownerId           String?
+  owner             User?         @relation("Owner", fields: [ownerId], references: [id], onDelete: SetNull)
+  status            RequestStatus
+  note              String?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  ownerRespondedAt  DateTime?
+  escalatedAt       DateTime?
+  reassignedAt      DateTime?
+  returnRequestedAt DateTime?
+  returnedAt        DateTime?
+  closedAt          DateTime?
+
+  @@index([status, createdAt])
+  @@index([requesterId])
+  @@index([ownerId])
+  @@index([seatId])
+}

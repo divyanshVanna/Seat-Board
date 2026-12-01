@@ -1,0 +1,103 @@
+#!/usr/bin/env node
+// Seat Board status line for Claude Code.
+//
+// Claude Code pipes a JSON blob to this script on every status line refresh. We:
+//   1. print a one-line status:  Opus 5.5 · 5h 77% left (2h 10m) · week 59% left
+//   2. share ONLY rate_limits.five_hour / seven_day (used % + reset time) with Seat Board,
+//      at most once every 2 minutes unless the numbers changed.
+// Nothing else from the JSON (paths, session ids, prompts, costs) leaves this machine,
+// and no Claude credentials are read.
+//
+// Config: ~/.claude/seat-board.json  →  { "url": "https://seatboard.yourco.com", "key": "sb_..." }
+
+import { readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+const DIR = join(homedir(), ".claude");
+const CACHE = join(DIR, "seat-board-usage.json");
+const RESEND_MS = 2 * 60_000;
+
+const readJson = (path) => {
+  try {
+    return JSON.parse(readFileSync(path, "utf8").replace(/^﻿/, ""));
+  } catch {
+    return null;
+  }
+};
+
+async function readStdin() {
+  let input = "";
+  for await (const chunk of process.stdin) input += chunk;
+  try {
+    return JSON.parse(input);
+  } catch {
+    return {};
+  }
+}
+
+const win = (w) =>
+  w && typeof w.used_percentage === "number"
+    ? { usedPct: w.used_percentage, resetsAt: typeof w.resets_at === "number" ? w.resets_at : null }
+    : null;
+
+const color = (left, text) => {
+  const c = left > 50 ? 32 : left > 20 ? 33 : 31; // green / yellow / red
+  return `\x1b[${c}m${text}\x1b[0m`;
+};
+
+const until = (epochSec) => {
+  if (!epochSec) return "";
+  const mins = Math.max(0, Math.round((epochSec * 1000 - Date.now()) / 60_000));
+  if (mins < 60) return ` (${mins}m)`;
+  if (mins < 1440) return ` (${Math.floor(mins / 60)}h ${mins % 60}m)`;
+  return ` (${Math.floor(mins / 1440)}d ${Math.floor((mins % 1440) / 60)}h)`;
+};
+
+async function send(usage) {
+  const cfg = readJson(join(DIR, "seat-board.json"));
+  if (!cfg?.url || !cfg?.key) return;
+
+  const sig = JSON.stringify([usage.fiveHour?.usedPct, usage.sevenDay?.usedPct].map((v) => (v == null ? null : Math.round(v))));
+  const cache = readJson(CACHE) ?? {};
+  if (cache.sig === sig && Date.now() - (cache.sentAt ?? 0) < RESEND_MS) return;
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 1000);
+  try {
+    const res = await fetch(new URL("/api/usage", cfg.url), {
+      method: "POST",
+      headers: { authorization: `Bearer ${cfg.key}`, "content-type": "application/json" },
+      body: JSON.stringify(usage),
+      signal: ctrl.signal,
+    });
+    if (res.ok) writeFileSync(CACHE, JSON.stringify({ sig, sentAt: Date.now() }));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function main() {
+  const data = await readStdin();
+  const rl = data.rate_limits ?? {};
+  const usage = { fiveHour: win(rl.five_hour), sevenDay: win(rl.seven_day) };
+
+  const parts = [];
+  if (data.model?.display_name) parts.push(data.model.display_name);
+  if (usage.fiveHour) {
+    const left = Math.max(0, Math.round(100 - usage.fiveHour.usedPct));
+    parts.push(color(left, `5h ${left}% left`) + until(usage.fiveHour.resetsAt));
+  }
+  if (usage.sevenDay) {
+    const left = Math.max(0, Math.round(100 - usage.sevenDay.usedPct));
+    parts.push(color(left, `week ${left}% left`) + until(usage.sevenDay.resetsAt));
+  }
+  if (!usage.fiveHour && !usage.sevenDay) parts.push("limits: waiting for first reply");
+  console.log(parts.join(" · "));
+
+  if (usage.fiveHour || usage.sevenDay) await send(usage).catch(() => {});
+}
+
+main()
+  .catch(() => console.log("Seat Board"))
+  .finally(() => process.exit(0));
