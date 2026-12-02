@@ -7,8 +7,8 @@
 // Claude Code request (Haiku, no tools, no hooks, no MCP, ~1k tokens) and reads the
 // `rate_limit_event` Claude Code prints, which has the same utilization claude.ai shows.
 //
-// It sends ONLY: 5-hour / weekly used % + reset times, the email of the signed-in Claude account
-// (from ~/.claude.json), and your Seat Board key. It never reads Claude credentials/tokens; it just
+// It sends ONLY: 5-hour / weekly used % + reset times, the email + organization of the Claude account
+// that `claude` is signed in to (from `claude auth status`, which prints no secrets), and your Seat Board key. It never reads Claude credentials/tokens; it just
 // runs your own `claude` the normal way. Turn it off with "autoRefreshMinutes": 0 in
 // ~/.claude/seat-board.json.
 
@@ -22,6 +22,7 @@ const CACHE = join(DIR, "seat-board-usage.json");
 const LOCK = join(DIR, "seat-board-refresh.lock");
 const SETTINGS = join(DIR, "seat-board-refresh-settings.json");
 const TIMEOUT_MS = 90_000;
+const SCRIPT_VERSION = "2026.12.2";
 
 const readJson = (path) => {
   try {
@@ -105,6 +106,37 @@ function runClaude({ cmd, shell }) {
   });
 }
 
+/** Which account / org this `claude` is signed in to (same binary that produced the numbers). */
+function authStatus({ cmd, shell }) {
+  return new Promise((resolve) => {
+    let out = "";
+    let child;
+    try {
+      child = spawn(cmd, ["auth", "status", "--json"], { shell, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+    } catch {
+      return resolve(null);
+    }
+    const timer = setTimeout(() => child.kill(), 20_000);
+    child.on("error", () => {
+      clearTimeout(timer);
+      resolve(null);
+    });
+    child.stdout.on("data", (d) => (out += d));
+    child.on("close", () => {
+      clearTimeout(timer);
+      try {
+        const j = JSON.parse(out);
+        resolve({
+          email: typeof j.email === "string" ? j.email.toLowerCase() : null,
+          org: j.orgId ? { id: String(j.orgId), name: j.orgName ? String(j.orgName) : undefined } : undefined,
+        });
+      } catch {
+        resolve(null);
+      }
+    });
+  });
+}
+
 const win = (w) =>
   w && typeof w.utilization === "number"
     ? { usedPct: Math.round(w.utilization * 1000) / 10, resetsAt: typeof w.resetsAt === "number" ? w.resetsAt : null }
@@ -124,13 +156,23 @@ async function main() {
 
   try {
     let info = null;
+    let used = null;
     for (const c of candidates()) {
       info = await runClaude(c);
-      if (info) break;
+      if (info) {
+        used = c;
+        break;
+      }
     }
     const u = info?.unifiedWindows;
     if (!u) return;
-    const usage = { fiveHour: win(u.five_hour), sevenDay: win(u.seven_day), account: claudeAccount() };
+    const who = await authStatus(used);
+    const usage = {
+      fiveHour: win(u.five_hour),
+      sevenDay: win(u.seven_day),
+      account: who?.email ?? claudeAccount(),
+      org: who?.org,
+    };
     if (!usage.fiveHour && !usage.sevenDay) return;
 
     const ctrl = new AbortController();
@@ -138,7 +180,7 @@ async function main() {
     const res = await fetch(new URL("/api/usage", cfg.url), {
       method: "POST",
       headers: { authorization: `Bearer ${cfg.key}`, "content-type": "application/json" },
-      body: JSON.stringify({ ...usage, source: "refresh" }),
+      body: JSON.stringify({ ...usage, source: "refresh", v: SCRIPT_VERSION }),
       signal: ctrl.signal,
     }).finally(() => clearTimeout(t));
     if (res.ok) {

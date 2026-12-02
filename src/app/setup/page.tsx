@@ -2,7 +2,10 @@ import { CircleCheck, CircleDashed, EyeOff, Gauge, LogIn, ShieldCheck, Terminal,
 import { AutoRefresh } from "@/components/auto-refresh";
 import { HookKeySetup } from "@/components/hook-key-setup";
 import { Card, PageHeader } from "@/components/ui";
-import { onOtherAccount } from "@/lib/claude-account";
+import { LATEST_SCRIPTS, onOtherAccount, onOtherOrg, scriptsOutdated, teamOrg } from "@/lib/claude-account";
+import { CodeBlock } from "@/components/code-block";
+import { prisma } from "@/lib/db";
+import { updatePrompt } from "@/lib/setup-prompt";
 import { config } from "@/lib/config";
 import { timeAgo } from "@/lib/format";
 import { requireUser } from "@/lib/session";
@@ -42,6 +45,9 @@ export default async function SetupPage() {
   const now = new Date();
   const connected = Boolean(me.lastPingAt);
   const other = onOtherAccount(me);
+  const team = teamOrg(await prisma.user.findMany({ select: { claudeOrgId: true, claudeOrgName: true } }));
+  const wrongOrg = onOtherOrg(me, team);
+  const outdated = scriptsOutdated(me);
 
   return (
     <div className="animate-fade-up">
@@ -50,6 +56,23 @@ export default async function SetupPage() {
         title="Connect your laptop"
         description="Copy one prompt into Claude Code and it sets everything up and tests it for you. You keep using your own Claude account exactly as before."
       />
+
+      {me.hookKeyHash ? (
+        <Card className={"mb-6 p-5 sm:p-6 " + (outdated ? "ring-2 ring-brand-500/40" : "")}>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="font-semibold text-zinc-900">Already connected? Update to the latest scripts</h3>
+            {outdated ? (
+              <span className="rounded-full bg-brand-50 px-2 py-0.5 text-xs font-medium text-brand-700">Your laptop has {me.scriptVersion ?? "an older version"}</span>
+            ) : (
+              <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">You&apos;re on {LATEST_SCRIPTS}</span>
+            )}
+          </div>
+          <p className="mt-1 mb-4 text-sm text-zinc-600">
+            Copy this into Claude Code. It replaces the three scripts, adds any missing hooks, keeps your key, and tests everything. No new key needed.
+          </p>
+          <CodeBlock code={updatePrompt(config.appUrl, LATEST_SCRIPTS)} label="Update prompt for Claude Code" copyLabel="Copy update prompt" wrap maxHeight="14rem" />
+        </Card>
+      ) : null}
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
         <Card className="min-w-0 space-y-10 p-6 sm:p-8">
@@ -88,6 +111,24 @@ export default async function SetupPage() {
                 }
               />
               <Check
+                ok={Boolean(me.claudeOrgId) && !wrongOrg}
+                warn={wrongOrg}
+                label="Claude organization"
+                detail={
+                  me.claudeOrgId
+                    ? wrongOrg
+                      ? `Limits come from "${me.claudeOrgName ?? me.claudeOrgId}", not the team's "${team?.name}". They won't show until Claude Code is signed in to the team org (check /status).`
+                      : `${me.claudeOrgName ?? me.claudeOrgId}`
+                    : "Shows up after the first limit report from the latest scripts."
+                }
+              />
+              <Check
+                ok={!outdated}
+                warn={outdated}
+                label="Scripts"
+                detail={outdated ? `Your laptop runs ${me.scriptVersion ?? "an older version"}; latest is ${LATEST_SCRIPTS}. Use the update prompt above.` : `Up to date (${LATEST_SCRIPTS})`}
+              />
+              <Check
                 ok={Boolean(me.usageReportedAt)}
                 label="5-hour and weekly limits"
                 detail={
@@ -95,7 +136,7 @@ export default async function SetupPage() {
                     `Last reported ${timeAgo(me.usageReportedAt, now)}.`
                   ) : (
                     <>
-                      Send a message in Claude Code; they arrive within ~10 minutes (right away in a terminal).
+                      Send a message in Claude Code; they arrive within a few minutes.
                     </>
                   )
                 }
@@ -133,7 +174,7 @@ export default async function SetupPage() {
             </div>
             <ul className="mt-3 space-y-1.5 text-[13px] text-zinc-600">
               <li>• In a terminal, <code className="font-mono">claude</code> reports them after every reply.</li>
-              <li>• In the VS Code panel (or when a terminal sits idle), a tiny background Haiku request refreshes them about every 10 minutes while you work. Turn it off with <code className="font-mono">&quot;autoRefreshMinutes&quot;: 0</code> in <code className="font-mono">~/.claude/seat-board.json</code>.</li>
+              <li>• In the VS Code panel (or when a terminal sits idle), a tiny background Haiku request refreshes them every few minutes while you work. Turn it off with <code className="font-mono">&quot;autoRefreshMinutes&quot;: 0</code> in <code className="font-mono">~/.claude/seat-board.json</code>.</li>
               <li>• Keep Claude Code current: <code className="font-mono">claude update</code>.</li>
             </ul>
           </Card>

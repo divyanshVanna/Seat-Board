@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { LimitHits, recordActivity, SessionInfo, TokenTotals } from "@/lib/analytics-ingest";
-import { AccountEmail, onOtherAccount, resolveReport } from "@/lib/claude-account";
+import { AccountEmail, ClientVersion, onOtherAccount, OrgInfo, recordClient, resolveReport } from "@/lib/claude-account";
 import { prisma } from "@/lib/db";
 import { HOOK_KEY_PREFIX, hashHookKey } from "@/lib/hook-key";
 
@@ -13,6 +13,9 @@ const Body = z.object({
   session: SessionInfo,
   tokens: TokenTotals,
   limitHits: LimitHits,
+  /** Claude org from ~/.claude.json, and the laptop script version (newer scripts) */
+  org: OrgInfo,
+  v: ClientVersion,
 });
 
 /**
@@ -40,6 +43,8 @@ export async function GET(req: Request) {
       claudeAccount: me.claudeAccountEmail,
       claudeAccountSeenAt: me.claudeAccountSeenAt,
       onOtherAccount: onOtherAccount(me),
+      claudeOrg: me.claudeOrgName,
+      scriptVersion: me.scriptVersion,
     },
     { headers: { "cache-control": "no-store" } },
   );
@@ -66,8 +71,11 @@ export async function POST(req: Request) {
 
   const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return new Response("bad request", { status: 400 });
-  const { kind, account, session, tokens, limitHits } = parsed.data;
+  const { kind, account, session, tokens, limitHits, org, v } = parsed.data;
   const now = new Date();
+  // Org is recorded from limit reports only (that's what tells us where the numbers come from); here just the version
+  void org;
+  await recordClient(reporter, undefined, v).catch(() => {});
 
   const resolved = await resolveReport(reporter, account, now);
   const target = resolved.target ?? reporter;

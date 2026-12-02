@@ -60,6 +60,11 @@ model User {
   /// The Claude account that Claude Code on THIS person's laptop was last signed in to (from ~/.claude.json).
   claudeAccountEmail  String?
   claudeAccountSeenAt DateTime?
+  /// Claude organization that laptop is signed in to (an email can belong to several orgs, e.g. the Team + a personal one)
+  claudeOrgId         String?
+  claudeOrgName       String?
+  /// Version of the Seat Board laptop scripts last seen from this person's key
+  scriptVersion       String?
   /// Whose laptop sent the latest activity / limits for this person's Claude account.
   lastReporterId      String?
   lastReporter        User?     @relation("Reporter", fields: [lastReporterId], references: [id], onDelete: SetNull)

@@ -287,7 +287,7 @@ export function UsageMeters({ usage, now, className }: { usage: Usage; now: Date
   if (!usage.fiveHour && !usage.week) {
     return (
       <div className={cn("rounded-lg bg-zinc-50 px-3 py-2 text-xs text-zinc-400", className)}>
-        No limit data yet. They arrive after the next reply in <span className="font-mono">claude</span>, or within ~10 minutes
+        No limit data yet. They arrive after the next reply in <span className="font-mono">claude</span>, or within a few minutes
         of using the VS Code panel.
       </div>
     );

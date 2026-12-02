@@ -17,7 +17,7 @@ import {
   StatTile,
   UsageMeters,
 } from "@/components/ui";
-import { findAccountOwner, onOtherAccount } from "@/lib/claude-account";
+import { findAccountOwner, onOtherAccount, onOtherOrg, scriptsOutdated, teamOrg } from "@/lib/claude-account";
 import { limitExhausted, usageOf } from "@/lib/usage";
 import { buttonClass, cn } from "@/lib/cn";
 import { prisma } from "@/lib/db";
@@ -32,13 +32,14 @@ export default async function BoardPage() {
   const me = await requireUser();
   await escalateStale();
 
-  const [seatsRaw, openRequests, seatless] = await Promise.all([
+  const [seatsRaw, openRequests, seatless, orgs] = await Promise.all([
     prisma.seat.findMany({ include: { holder: { include: { lastReporter: true } }, homeOwner: true } }),
     prisma.seatRequest.findMany({
       where: { status: { in: OPEN_STATUSES } },
       include: { requester: true },
     }),
     prisma.user.findMany({ where: { heldSeat: { is: null } }, orderBy: { name: "asc" } }),
+    prisma.user.findMany({ select: { claudeOrgId: true, claudeOrgName: true } }),
   ]);
 
   const now = new Date();
@@ -76,6 +77,8 @@ export default async function BoardPage() {
   // Claude Code on my laptop is signed in to another account: say whose card its numbers go to
   const myOtherAccount = onOtherAccount(me) ? me.claudeAccountEmail! : null;
   const myOtherOwner = myOtherAccount ? await findAccountOwner(myOtherAccount) : null;
+  const team = teamOrg(orgs);
+  const orgName = (n: string | null) => (n ? `"${n}"` : "another organization");
 
   return (
     <div className="animate-fade-up">
@@ -141,6 +144,21 @@ export default async function BoardPage() {
                 {myOtherOwner
                   ? `Its activity and limits show on ${firstName(myOtherOwner)}'s card, not yours.`
                   : "That account isn't on Seat Board, so its limits aren't shown. Ask an admin to link it."}
+              </AccountNote>
+            ) : null}
+            {onOtherOrg(me, team) ? (
+              <AccountNote tone="amber" className="mt-3 max-w-xl">
+                Your Claude Code reports limits from {orgName(me.claudeOrgName)}, not the team&apos;s {orgName(team!.name)}, so they
+                aren&apos;t shown. Check <span className="font-mono">/status</span> in Claude Code and sign in to the team org.
+              </AccountNote>
+            ) : null}
+            {scriptsOutdated(me) ? (
+              <AccountNote tone="blue" className="mt-3 max-w-xl">
+                Your Seat Board scripts are out of date.{" "}
+                <Link href="/setup" className="font-medium underline">
+                  Update them
+                </Link>{" "}
+                (one copy-paste, no new key).
               </AccountNote>
             ) : null}
           </div>
@@ -242,6 +260,15 @@ export default async function BoardPage() {
                     {firstName(seat.holder)}'s laptop is signed in to Claude as <b>{seat.holder.claudeAccountEmail}</b>
                   </AccountNote>
                 ) : null}
+                {seat.holder && onOtherOrg(seat.holder, team) ? (
+                  <AccountNote tone="amber" className="mt-3">
+                    {firstName(seat.holder)}&apos;s Claude Code reports limits from {orgName(seat.holder.claudeOrgName)}, not the team&apos;s
+                    org, so they aren&apos;t shown
+                  </AccountNote>
+                ) : null}
+                {seat.holder && scriptsOutdated(seat.holder) ? (
+                  <div className="mt-2 text-[11px] text-zinc-400">Old Seat Board scripts, numbers may lag · update from Setup</div>
+                ) : null}
                 {seat.holder?.lastReporter && seat.holder.lastReporterId !== seat.holder.id ? (
                   <AccountNote tone="blue" className="mt-3">
                     This account was last used from {firstName(seat.holder.lastReporter)}'s laptop ·{" "}
@@ -297,6 +324,7 @@ export default async function BoardPage() {
                   On Claude as <span className="font-mono">{u.claudeAccountEmail}</span>
                 </Badge>
               ) : null}
+              {onOtherOrg(u, team) ? <Badge tone="amber">Other Claude org</Badge> : null}
               {waitingIds.has(u.id) ? (
                 <Badge tone="violet" dot pulse>
                   Waiting for a seat

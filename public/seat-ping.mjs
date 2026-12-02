@@ -13,8 +13,9 @@
 // It prints nothing (UserPromptSubmit hook output would otherwise be added to Claude's context)
 // and always exits 0 within ~2s so it can never slow down or break Claude Code.
 //
-// Limits: if the board hasn't had fresh 5-hour / weekly numbers for a while (default 10 min; e.g. you
-// work in the VS Code panel, which never reports them), it starts seat-refresh.mjs in the background.
+// Limits: on any activity, if the background refresher hasn't run for a while (default 3 min), it starts
+// seat-refresh.mjs in the background, so the board's 5-hour / weekly numbers stay current in the
+// VS Code panel too (which never reports them itself).
 // Set "autoRefreshMinutes": 0 in seat-board.json to turn that off.
 //
 // Config: ~/.claude/seat-board.json  →  { "url": "https://seatboard.yourco.com", "key": "sb_..." }
@@ -29,6 +30,7 @@ const KINDS = { start: "SESSION_START", prompt: "PROMPT", stop: "STOP", end: "SE
 const DIR = join(homedir(), ".claude");
 const STATE = join(DIR, "seat-board-sessions.json");
 const MAX_READ = 32 * 1024 * 1024; // per run; a huge transcript catches up over a few pings
+const SCRIPT_VERSION = "2026.12.2";
 
 const readJson = (path) => {
   try {
@@ -143,10 +145,10 @@ function countTokens(hash, transcriptPath) {
   return { tokens: { ...s.totals, byModel: s.byModel }, hits };
 }
 
-/** Start seat-refresh.mjs (detached) when the last limit report is older than autoRefreshMinutes. */
+/** Start seat-refresh.mjs (detached) when it last ran more than autoRefreshMinutes ago. */
 function maybeRefreshLimits(cfg) {
   if (process.env.SEAT_BOARD_REFRESH === "1") return;
-  const minutes = cfg.autoRefreshMinutes ?? 10;
+  const minutes = cfg.autoRefreshMinutes ?? 3;
   if (!(minutes > 0)) return;
   const script = join(DIR, "seat-refresh.mjs");
   if (!existsSync(script)) return;
@@ -170,7 +172,7 @@ async function main() {
   } catch {}
 
   const input = await readHookInput();
-  const body = { kind, account: claudeAccount() };
+  const body = { kind, account: claudeAccount(), v: SCRIPT_VERSION };
   if (typeof input.session_id === "string" && input.session_id) {
     const hash = createHash("sha256").update(input.session_id).digest("hex").slice(0, 32);
     body.session = { id: hash, source: source() };

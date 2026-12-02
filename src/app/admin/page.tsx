@@ -40,7 +40,7 @@ import {
   StatTile,
   UsageInline,
 } from "@/components/ui";
-import { expectedClaudeEmail, onOtherAccount } from "@/lib/claude-account";
+import { expectedClaudeEmail, LATEST_SCRIPTS, onOtherAccount, onOtherOrg, scriptsOutdated, teamOrg } from "@/lib/claude-account";
 import { usageOf } from "@/lib/usage";
 import { buttonClass } from "@/lib/cn";
 import { config } from "@/lib/config";
@@ -81,6 +81,9 @@ export default async function AdminPage() {
   const people = users.sort((a, b) => displayName(a).localeCompare(displayName(b)));
   const now = new Date();
   const onOther = people.filter((u) => onOtherAccount(u));
+  const team = teamOrg(people);
+  const otherOrg = people.filter((u) => onOtherOrg(u, team));
+  const outdated = people.filter((u) => scriptsOutdated(u));
   const ownerOf = (email: string) => people.find((u) => expectedClaudeEmail(u) === email) ?? null;
   const underused = [...report.rows.values()].filter((r) => r.recommendation === "underused").length;
 
@@ -287,6 +290,35 @@ export default async function AdminPage() {
                   <span className="sr-only">Dismiss</span>
                 </SubmitButton>
               </ActionForm>
+            </div>
+          ))}
+        </Card>
+      )}
+
+      {/* ── Laptop setup ───────────────────────────────────── */}
+      <SectionTitle
+        title="Laptop setup"
+        count={otherOrg.length + outdated.length}
+        description={`Team org: ${team?.name ?? "not known yet"} · latest scripts ${LATEST_SCRIPTS}. People update from the Setup page (one copy-paste, no new key).`}
+      />
+      {otherOrg.length + outdated.length === 0 ? (
+        <EmptyState icon={Check} title="Every connected laptop is up to date" description="Org mismatches and old scripts show up here." />
+      ) : (
+        <Card className="divide-y divide-zinc-100">
+          {otherOrg.map((u) => (
+            <div key={`org-${u.id}`} className="flex flex-wrap items-center gap-3 px-5 py-3 text-sm">
+              <Avatar user={u} size="sm" />
+              <span className="font-medium text-zinc-900">{displayName(u)}</span>
+              <span className="text-zinc-600">reports limits from org &ldquo;{u.claudeOrgName ?? u.claudeOrgId}&rdquo;, so they&apos;re not shown</span>
+              <Badge tone="amber">Other Claude org</Badge>
+            </div>
+          ))}
+          {outdated.map((u) => (
+            <div key={`v-${u.id}`} className="flex flex-wrap items-center gap-3 px-5 py-3 text-sm">
+              <Avatar user={u} size="sm" />
+              <span className="font-medium text-zinc-900">{displayName(u)}</span>
+              <span className="text-zinc-600">scripts {u.scriptVersion ?? "older than 2026.12.2"}</span>
+              <Badge tone="blue">Needs update</Badge>
             </div>
           ))}
         </Card>

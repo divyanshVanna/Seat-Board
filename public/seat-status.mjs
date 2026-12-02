@@ -6,7 +6,8 @@
 //      ("used" like claude.ai Settings → Usage; colour turns yellow/red as it fills up)
 //   2. share ONLY rate_limits.five_hour / seven_day (used % + reset time) with Seat Board,
 //      plus the EMAIL of the Claude account they belong to (read from ~/.claude.json, so the
-//      numbers land on that account owner's card), at most once every 2 minutes unless they changed.
+//      numbers land on that account owner's card) and its Claude org — only when the numbers change.
+//      (An idle terminal keeps showing its last numbers; repeating them would overwrite fresher ones.)
 // Nothing else from the JSON (paths, session ids, prompts, costs) leaves this machine,
 // and no Claude credentials/tokens (~/.claude/.credentials.json) are read.
 //
@@ -17,8 +18,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 const DIR = join(homedir(), ".claude");
-const CACHE = join(DIR, "seat-board-usage.json");
-const RESEND_MS = 2 * 60_000;
+const SENT = join(DIR, "seat-board-status.json"); // what this status line last sent (dedupe only)
+const SCRIPT_VERSION = "2026.12.2";
 
 const readJson = (path) => {
   try {
@@ -27,6 +28,17 @@ const readJson = (path) => {
     return null;
   }
 };
+
+/** Org of the signed-in Claude account, from ~/.claude.json (metadata only). */
+function claudeOrg() {
+  const dir = process.env.CLAUDE_CONFIG_DIR;
+  const files = dir ? [join(dir, ".claude.json"), join(homedir(), ".claude.json")] : [join(homedir(), ".claude.json")];
+  for (const f of files) {
+    const a = readJson(f)?.oauthAccount;
+    if (a?.organizationUuid) return { id: String(a.organizationUuid), name: a.organizationName ? String(a.organizationName) : undefined };
+  }
+  return undefined;
+}
 
 /** Email of the signed-in Claude account (account metadata only, never a token). */
 function claudeAccount() {
@@ -76,8 +88,7 @@ async function send(usage) {
     usage.account,
     ...[usage.fiveHour?.usedPct, usage.sevenDay?.usedPct].map((v) => (v == null ? null : Math.round(v))),
   ]);
-  const cache = readJson(CACHE) ?? {};
-  if (cache.sig === sig && Date.now() - (cache.sentAt ?? 0) < RESEND_MS) return;
+  if (readJson(SENT)?.sig === sig) return; // unchanged → nothing new to tell the board
 
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 1000);
@@ -85,10 +96,10 @@ async function send(usage) {
     const res = await fetch(new URL("/api/usage", cfg.url), {
       method: "POST",
       headers: { authorization: `Bearer ${cfg.key}`, "content-type": "application/json" },
-      body: JSON.stringify({ ...usage, source: "statusline" }),
+      body: JSON.stringify({ ...usage, org: claudeOrg(), source: "statusline", v: SCRIPT_VERSION }),
       signal: ctrl.signal,
     });
-    if (res.ok) writeFileSync(CACHE, JSON.stringify({ sig, sentAt: Date.now() }));
+    if (res.ok) writeFileSync(SENT, JSON.stringify({ sig, sentAt: Date.now() }));
   } finally {
     clearTimeout(timer);
   }
